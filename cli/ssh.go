@@ -124,6 +124,7 @@ func (r *RootCmd) ssh() *serpent.Command {
 	var (
 		stdio               bool
 		tty                 bool
+		noCommand           bool
 		hostPrefix          string
 		hostnameSuffix      string
 		forceNewTunnel      bool
@@ -214,6 +215,24 @@ func (r *RootCmd) ssh() *serpent.Command {
 			return completions
 		},
 		Handler: func(inv *serpent.Invocation) (retErr error) {
+			command := strings.Join(inv.Args[1:], " ")
+			if noCommand {
+				switch {
+				case command != "":
+					return xerrors.New("cannot combine --no-command with a remote command")
+				case stdio:
+					return xerrors.New("cannot combine --no-command with --stdio")
+				case tty:
+					return xerrors.New("cannot combine --no-command with --tty")
+				case forwardAgent:
+					return xerrors.New("cannot combine --no-command with --forward-agent")
+				case len(env) > 0:
+					return xerrors.New("cannot combine --no-command with --env")
+				case containerName != "" || containerUser != "":
+					return xerrors.New("cannot combine --no-command with --container")
+				}
+			}
+
 			// Get the session ID to additionally propagate it to tailnet telemetry.
 			sessionID := clientSessionIDFromContext(inv.Context())
 
@@ -223,8 +242,6 @@ func (r *RootCmd) ssh() *serpent.Command {
 			}
 			appearanceConfig := initAppearance(inv.Context(), client)
 			wsClient := workspacesdk.New(client)
-
-			command := strings.Join(inv.Args[1:], " ")
 
 			// Before dialing the SSH server over TCP, capture Interrupt signals
 			// so that if we are interrupted, we have a chance to tear down the
@@ -594,12 +611,15 @@ func (r *RootCmd) ssh() *serpent.Command {
 				return err
 			}
 
-			sshSession, err := sshClient.NewSession()
-			if err != nil {
-				return xerrors.Errorf("ssh session: %w", err)
-			}
-			if err = stack.push("sshSession", sshSession); err != nil {
-				return err
+			var sshSession *gossh.Session
+			if !noCommand {
+				sshSession, err = sshClient.NewSession()
+				if err != nil {
+					return xerrors.Errorf("ssh session: %w", err)
+				}
+				if err = stack.push("sshSession", sshSession); err != nil {
+					return err
+				}
 			}
 
 			var errCh <-chan error
@@ -673,6 +693,18 @@ func (r *RootCmd) ssh() *serpent.Command {
 						return err
 					}
 				}
+			}
+
+			if noCommand {
+				waitErr := sshClient.Wait()
+				conn.TailnetConn().SendDisconnectedTelemetry()
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if waitErr != nil {
+					return xerrors.Errorf("ssh connection ended: %w", waitErr)
+				}
+				return nil
 			}
 
 			// Command mode must not request a PTY by default. A PTY
@@ -816,6 +848,13 @@ func (r *RootCmd) ssh() *serpent.Command {
 			Env:           "CODER_SSH_TTY",
 			Description:   "Request a pseudo-terminal for the SSH session. Interactive shell sessions request one by default; command sessions do not unless this flag is set.",
 			Value:         serpent.BoolOf(&tty),
+		},
+		{
+			Flag:          "no-command",
+			FlagShorthand: "N",
+			Env:           "CODER_SSH_NO_COMMAND",
+			Description:   "Do not execute a remote command. This is useful for just forwarding ports.",
+			Value:         serpent.BoolOf(&noCommand),
 		},
 		{
 			Flag:        "ssh-host-prefix",

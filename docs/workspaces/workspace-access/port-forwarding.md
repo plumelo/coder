@@ -162,4 +162,12 @@ Then, use `ssh` to forward like so:
 ssh -L 8080:localhost:8000 coder.myworkspace
 ```
 
+To forward ports to your workspace without opening a shell, use `coder ssh` with `-N` and `-R`:
+
+```console
+coder ssh -N myworkspace -R 5432:127.0.0.1:5432
+```
+
+Connections to port `5432` in your workspace are forwarded to port `5432` on your local machine.
+
 You can read more on SSH port forwarding [here](https://www.ssh.com/academy/ssh/tunneling/example).

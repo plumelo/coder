@@ -50,6 +50,10 @@ OPTIONS:
       --network-info-interval duration (default: 5s)
           Specifies the interval to update network information.
 
+  -N, --no-command bool, $CODER_SSH_NO_COMMAND
+          Do not execute a remote command. This is useful for just forwarding
+          ports.
+
       --no-wait bool, $CODER_SSH_NO_WAIT
           Enter workspace immediately after the agent has connected. This is the
           default if the template has configured the agent startup script

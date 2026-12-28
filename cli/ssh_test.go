@@ -1186,45 +1186,127 @@ func TestSSH(t *testing.T) {
 		_ = agenttest.New(t, client.URL, agentToken)
 		coderdtest.AwaitWorkspaceAgents(t, client, workspace.ID)
 
-		inv, root := clitest.New(t,
-			"ssh",
-			workspace.Name,
-			"--remote-forward",
-			"8222:"+httpServer.Listener.Addr().String(),
-		)
-		clitest.SetupConfig(t, client, root)
+		cases := []struct {
+			name      string
+			noCommand bool
+		}{
+			{name: "Shell"},
+			{name: "NoCommand", noCommand: true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				require.NoError(t, err)
+				remotePort := ln.Addr().(*net.TCPAddr).Port
+				require.NoError(t, ln.Close())
 
-		ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitLong)
-		defer cancel()
+				args := []string{
+					"ssh",
+					workspace.Name,
+					"--remote-forward",
+					fmt.Sprintf("%d:%s", remotePort, httpServer.Listener.Addr().String()),
+				}
+				if tc.noCommand {
+					args = append(args, "-N")
+				}
+				inv, root := clitest.New(t, args...)
+				clitest.SetupConfig(t, client, root)
+				if tc.noCommand {
+					// A shell would exit immediately on EOF; -N must keep the tunnel open.
+					inv.Stdin = bytes.NewReader(nil)
+				}
 
-		cmdDone := tGo(t, func() {
-			err := inv.WithContext(ctx).Run()
-			// fails because we cancel context to close
-			assert.Error(t, err, "ssh command should fail")
-		})
+				ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitLong)
+				defer cancel()
 
-		require.Eventually(t, func() bool {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost:8222/", nil)
-			if !assert.NoError(t, err) {
-				// true exits the loop.
-				return true
-			}
-			client := &http.Client{}
-			resp, err := client.Do(req)
-			if err != nil {
-				t.Logf("HTTP GET http://localhost:8222/ %s", err)
-				return false
-			}
-			defer resp.Body.Close()
-			body, err := io.ReadAll(resp.Body)
-			assert.NoError(t, err)
-			assert.EqualValues(t, "hello world", body)
-			return true
-		}, testutil.WaitLong, testutil.IntervalFast)
+				cmdDone := tGo(t, func() {
+					err := inv.WithContext(ctx).Run()
+					// fails because we cancel context to close
+					assert.Error(t, err, "ssh command should fail")
+				})
 
-		// And we're done.
-		cancel()
-		<-cmdDone
+				url := fmt.Sprintf("http://127.0.0.1:%d/", remotePort)
+				require.Eventually(t, func() bool {
+					req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+					if !assert.NoError(t, err) {
+						// true exits the loop.
+						return true
+					}
+					resp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						t.Logf("HTTP GET %s %s", url, err)
+						return false
+					}
+					defer resp.Body.Close()
+					body, err := io.ReadAll(resp.Body)
+					assert.NoError(t, err)
+					assert.EqualValues(t, "hello world", body)
+					return true
+				}, testutil.WaitLong, testutil.IntervalFast)
+
+				if tc.noCommand {
+					select {
+					case <-cmdDone:
+						t.Fatal("ssh command exited before context cancellation")
+					default:
+					}
+				}
+
+				// And we're done.
+				cancel()
+				<-cmdDone
+			})
+		}
+	})
+
+	t.Run("NoCommandConflicts", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name    string
+			args    []string
+			wantErr string
+		}{
+			{
+				name:    "Command",
+				args:    []string{"ssh", "workspace", "-N", "echo hi"},
+				wantErr: "cannot combine --no-command with a remote command",
+			},
+			{
+				name:    "Stdio",
+				args:    []string{"ssh", "--stdio", "workspace", "-N"},
+				wantErr: "cannot combine --no-command with --stdio",
+			},
+			{
+				name:    "TTY",
+				args:    []string{"ssh", "workspace", "-N", "--tty"},
+				wantErr: "cannot combine --no-command with --tty",
+			},
+			{
+				name:    "ForwardAgent",
+				args:    []string{"ssh", "workspace", "-N", "--forward-agent"},
+				wantErr: "cannot combine --no-command with --forward-agent",
+			},
+			{
+				name:    "Env",
+				args:    []string{"ssh", "workspace", "-N", "--env", "FOO=bar"},
+				wantErr: "cannot combine --no-command with --env",
+			},
+			{
+				name:    "Container",
+				args:    []string{"ssh", "workspace", "-N", "--container", "dev"},
+				wantErr: "cannot combine --no-command with --container",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				inv, _ := clitest.New(t, tc.args...)
+
+				err := inv.WithContext(testutil.Context(t, testutil.WaitShort)).Run()
+				require.ErrorContains(t, err, tc.wantErr)
+			})
+		}
 	})
 
 	t.Run("Env", func(t *testing.T) {

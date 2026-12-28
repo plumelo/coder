@@ -44,6 +44,15 @@ Specifies whether to emit SSH output over stdin/stdout.
 
 Request a pseudo-terminal for the SSH session. Interactive shell sessions request one by default; command sessions do not unless this flag is set.
 
+### -N, --no-command
+
+| Property    | Value                              |
+|-------------|------------------------------------|
+| Type        | <code>bool</code>                  |
+| Environment | <code>$CODER_SSH_NO_COMMAND</code> |
+
+Do not execute a remote command. This is useful for just forwarding ports.
+
 ### --ssh-host-prefix
 
 | Property    | Value                                   |
